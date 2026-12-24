@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SeatCraft</title>
+<style>
+:root{--bg:#f6f5f2;--fg:#1d2330;--card:#fff;--line:#c9cdd6;--acc:#1f5eff;--bad:#d93025}
+@media(prefers-color-scheme:dark){:root{--bg:#14181f;--fg:#e6e9ef;--card:#1d232d;--line:#3a4252;--acc:#6b9bff;--bad:#ff6b5e}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+header{padding:14px 20px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:20px}h2{font-size:15px;margin:0 0 8px}
+main{display:flex;flex-wrap:wrap;gap:16px;padding:16px 20px}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
+.left{flex:1 1 520px;min-width:0}.right{flex:0 0 280px;display:flex;flex-direction:column;gap:12px}
+.bar{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;align-items:center}
+button,select,input{font:inherit;padding:5px 9px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg)}
+button{cursor:pointer}button.p{background:var(--acc);color:#fff;border-color:var(--acc)}
+.scroll{overflow-x:auto}
+#grid{display:grid;gap:4px;width:max-content;margin:6px 0}
+.c{width:54px;height:54px;border:2px solid transparent;border-radius:6px;font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:0;line-height:1.2;color:#111}
+.c.e{background:var(--card);border-color:var(--line);color:var(--fg)}
+.c.x{background:repeating-linear-gradient(45deg,#999,#999 4px,#ccc 4px,#ccc 8px);cursor:default}
+.c.pil{background:#333;color:#fff}
+.c.acc{border-color:#1a9c4a}
+.c.sel{outline:3px solid var(--acc)}
+.c.off{border-color:var(--bad);box-shadow:0 0 0 2px var(--bad)}
+.front{text-align:center;font-size:12px;border-top:3px solid var(--fg);width:max-content;min-width:100%;padding-top:2px;margin-bottom:4px}
+table{width:100%;border-collapse:collapse}td{padding:3px 0}td:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.tot td{border-top:1px solid var(--line);font-weight:600}
+.muted{color:var(--fg);opacity:.65;font-size:12px}
+#msg{min-height:20px}
+@media print{header,.right,.bar,#msg{display:none}main{padding:0}.panel{border:0}#ptitle{display:block!important}}
+#ptitle{display:none;font-size:20px;margin-bottom:8px}
+</style></head><body>
+<header><h1>SeatCraft</h1><div class="muted">Exam seating optimizer: starter build</div></header>
+<main>
+<section class="panel left">
+ <div class="bar">
+  <select id="roomSel"></select>
+  <select id="mode">
+   <option value="seat">Mode: swap seats</option>
+   <option value="0">Edit: normal bench</option>
+   <option value="1">Edit: broken bench</option>
+   <option value="2">Edit: pillar</option>
+   <option value="3">Edit: accessible seat</option>
+  </select>
+  <button onclick="window.print()">Print room</button>
+ </div>
+ <h2 id="ptitle"></h2>
+ <div class="scroll"><div id="front" class="front">Board / front</div><div id="grid"></div></div>
+ <div id="msg" class="muted">Pehle roster load karo, phir "Auto assign" dabao. Seat-swap: ek seat click karo, phir doosri.</div>
+</section>
+<aside class="right">
+ <div class="panel"><h2>Roster</h2>
+  <div class="bar"><button onclick="preset(115)">Preset 115</button><button onclick="preset(125)">Preset 125</button></div>
+  <div class="bar"><input type="file" id="csv" accept=".csv" style="max-width:100%"></div>
+  <div class="muted">CSV columns: roll,name,subject,acc (acc = 1 agar accessible seat chahiye)</div>
+  <div class="bar" style="margin-top:8px"><button onclick="addLate()">+ Late student</button></div>
+  <div id="rinfo" class="muted"></div>
+ </div>
+ <div class="panel"><h2>Plan</h2>
+  <div class="bar"><button class="p" onclick="autoAssign()">Auto assign</button><button onclick="improve()">Fix / improve</button></div>
+  <div id="time" class="muted"></div>
+ </div>
+ <div class="panel"><h2>Penalty breakdown</h2><table id="pen"></table></div>
+ <div class="panel"><h2>Roll no. lookup</h2>
+  <div class="bar"><input id="q" type="number" placeholder="Roll no." style="width:110px"><button onclick="lookup()">Find</button></div>
+  <div id="qres"></div>
+ </div>
+</aside>
+</main>
+<script>
+// ---- Rules & penalties (apni exam-cell ke hisaab se badlo, aur reason report me likho) ----
+const W={subjSide:10,subjFront:8,rollSide:6,rollFront:5,acc:20,unseated:50};
+const LABEL={subjSide:'Same subject, side by side',subjFront:'Same subject, front/back',rollSide:'Roll no. adjacent, side',rollFront:'Roll no. adjacent, front/back',acc:'Accessible seat needed, not given',unseated:'Student without a seat'};
+
+// ---- Rooms: cell types 0 normal, 1 broken, 2 pillar, 3 accessible. seat[i] = roll or null ----
+function mk(name,rows,cols,broken=[],pillars=[],acc=[]){
+ const cells=Array(rows*cols).fill(0);
+ broken.forEach(i=>cells[i]=1);pillars.forEach(i=>cells[i]=2);acc.forEach(i=>cells[i]=3);
+ return{name,rows,cols,cells,seat:Array(rows*cols).fill(null)};
+}
+let rooms=[mk('Room 101',6,8,[10,25],[20],[40,41]),mk('Room 102',6,8,[5,33,34],[],[0,8]),mk('Room 201',5,8,[17],[22],[32,39])];
+let students=[],byRoll={},cur=0,sel=null;
+
+const $=id=>document.getElementById(id);
+const usable=r=>r.cells.map((t,i)=>t==1||t==2?-1:i).filter(i=>i>=0);
+function reindex(){byRoll={};students.forEach(s=>byRoll[s.roll]=s)}
+
+// ---- Roster ----
+const SUBJ=['Maths','Physics','Chem','CS','Eng'];
+function preset(n){
+ students=Array.from({length:n},(_,i)=>({roll:i+1,name:'Student '+String(i+1).padStart(3,'0'),subject:SUBJ[Math.floor(Math.random()*SUBJ.length)],acc:[7,48,90].includes(i+1)}));
+ rooms.forEach(r=>r.seat.fill(null));reindex();render();say(n+' students load ho gaye.');
+}
+$('csv').onchange=e=>{
+ const f=e.target.files[0];if(!f)return;
+ f.text().then(t=>{
+  const rows=t.trim().split(/\r?\n/).map(l=>l.split(',').map(x=>x.trim()));
+  if(rows[0]&&isNaN(+rows[0][0]))rows.shift();
+  students=rows.filter(r=>r[0]).map(r=>({roll:+r[0],name:r[1]||'',subject:r[2]||'',acc:r[3]=='1'}));
+  rooms.forEach(r=>r.seat.fill(null));reindex();render();say(students.length+' students CSV se aaye.');
+ });
+};
+function addLate(){
+ const roll=Math.max(0,...students.map(s=>s.roll))+1;
+ students.push({roll,name:'Late '+roll,subject:SUBJ[Math.floor(Math.random()*SUBJ.length)],acc:false});
+ reindex();render();say('Roll '+roll+' add hua. "Fix / improve" dabao.');
+}
+
+// ---- Penalty score ----
+function score(){
+ const p={subjSide:0,subjFront:0,rollSide:0,rollFront:0,acc:0,unseated:0},bad=new Set();
+ const seated=new Set();
+ rooms.forEach((r,k)=>{
+  const {rows,cols,seat,cells}=r;
+  for(let i=0;i<seat.length;i++){
+   const a=byRoll[seat[i]];if(!a)continue;
+   seated.add(a.roll);
+   if(a.acc&&cells[i]!=3){p.acc+=W.acc;bad.add(k+':'+i)}
+   const pair=(j,sk,rk)=>{
+    const b=byRoll[seat[j]];if(!b)return;
+    if(a.subject&&a.subject===b.subject){p[sk]+=W[sk];bad.add(k+':'+i);bad.add(k+':'+j)}
+    if(Math.abs(a.roll-b.roll)==1){p[rk]+=W[rk];bad.add(k+':'+i);bad.add(k+':'+j)}
+   };
+   if((i%cols)<cols-1)pair(i+1,'subjSide','rollSide');
+   if(i+cols<seat.length)pair(i+cols,'subjFront','rollFront');
+  }
+ });
+ p.unseated=(students.length-seated.size)*W.unseated;
+ return{p,bad,total:Object.values(p).reduce((x,y)=>x+y,0)};
+}
+
+// ---- Assigner: quick first plan + swap-and-improve ----
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
+function placeUnseated(){
+ const placed=new Set(rooms.flatMap(r=>r.seat.filter(x=>x!=null)));
+ const todo=shuffle(students.filter(s=>!placed.has(s.roll))).sort((a,b)=>b.acc-a.acc);
+ const free=[];rooms.forEach((r,k)=>usable(r).forEach(i=>{if(r.seat[i]==null)free.push([k,i])}));
+ shuffle(free);
+ todo.forEach(s=>{
+  let idx=s.acc?free.findIndex(([k,i])=>rooms[k].cells[i]==3):-1;
+  if(idx<0)idx=free.findIndex(([k,i])=>rooms[k].cells[i]!=3);
+  if(idx<0)idx=free.length?0:-1;
+  if(idx>=0){const [k,i]=free.splice(idx,1)[0];rooms[k].seat[i]=s.roll}
+ });
+}
+function autoAssign(){
+ if(!students.length)return say('Pehle roster load karo.');
+ const t=performance.now();
+ rooms.forEach(r=>r.seat.fill(null));placeUnseated();
+ const s0=score().total;improve(true);
+ $('time').textContent='Assign + improve: '+Math.round(performance.now()-t)+' ms (score '+s0+' → '+score().total+')';
+}
+function improve(quiet,iters=40000){
+ const t=performance.now();
+ placeUnseated();
+ const slots=[];rooms.forEach((r,k)=>usable(r).forEach(i=>slots.push([k,i])));
+ let cur=score().total;const start=cur;
+ for(let n=0;n<iters&&cur>0;n++){
+  const [k1,i1]=slots[Math.floor(Math.random()*slots.length)],[k2,i2]=slots[Math.floor(Math.random()*slots.length)];
+  const s1=rooms[k1].seat,s2=rooms[k2].seat;
+  if(s1[i1]==null&&s2[i2]==null)continue;
+  [s1[i1],s2[i2]]=[s2[i2],s1[i1]];
+  const v=score().total;
+  if(quiet?v<=cur:v<cur)cur=v;else[s1[i1],s2[i2]]=[s2[i2],s1[i1]];
+ }
+ render();
+ if(!quiet){$('time').textContent='Improve: '+Math.round(performance.now()-t)+' ms (score '+start+' → '+cur+')'}
+}
+
+// ---- UI ----
+function say(m){$('msg').textContent=m}
+function hue(s){const i=SUBJ.indexOf(s);return (i<0?7:i)*62+10}
+function render(){
+ $('roomSel').innerHTML=rooms.map((r,i)=>`<option value="${i}" ${i==cur?'selected':''}>${r.name}</option>`).join('');
+ const r=rooms[cur],sc=score(),g=$('grid');
+ g.style.gridTemplateColumns=`repeat(${r.cols},54px)`;$('front').style.width=(r.cols*58)+'px';
+ $('ptitle').textContent='Seating chart: '+r.name;
+ g.innerHTML=r.seat.map((roll,i)=>{
+  const t=r.cells[i],s=byRoll[roll];
+  let cls='c '+(t==1?'x':t==2?'pil':'e')+(t==3?' acc':'')+(sel&&sel.k==cur&&sel.i==i?' sel':'')+(sc.bad.has(cur+':'+i)?' off':'');
+  let st=s?`style="background:hsl(${hue(s.subject)} 70% 80%)"`:'';
+  const lbl=t==1?'broken':t==2?'pillar':s?`<b>${s.roll}</b><span>${s.subject}</span>`:(t==3?'♿':'');
+  return `<button class="${cls}" ${st} onclick="clickCell(${i})" title="${s?s.name:''}">${lbl}</button>`;
+ }).join('');
+ $('pen').innerHTML=Object.keys(W).map(k=>`<tr><td>${LABEL[k]} <span class="muted">(${W[k]} each)</span></td><td>${sc.p[k]}</td></tr>`).join('')+`<tr class="tot"><td>Total penalty</td><td>${sc.total}</td></tr>`;
+ const placed=rooms.reduce((a,x)=>a+x.seat.filter(v=>v!=null).length,0),cap=rooms.reduce((a,x)=>a+usable(x).length,0);
+ $('rinfo').textContent=`Students: ${students.length} | seated: ${placed} | capacity: ${cap}`;
+}
+$('roomSel').onchange=e=>{cur=+e.target.value;sel=null;render()};
+function clickCell(i){
+ const m=$('mode').value,r=rooms[cur];
+ if(m!=='seat'){ // room editor
+  r.cells[i]=+m;
+  if(m==1||m==2){if(r.seat[i]!=null){say('Roll '+r.seat[i]+' ki seat gayi. "Fix / improve" dabao.');r.seat[i]=null}}
+  return render();
+ }
+ if(r.cells[i]==1||r.cells[i]==2)return;
+ if(!sel){sel={k:cur,i};return render()}
+ const before=score().total,a=rooms[sel.k].seat,b=r.seat;
+ [a[sel.i],b[i]]=[b[i],a[sel.i]];
+ const after=score().total;sel=null;render();
+ say(`Swap: ${before} → ${after} (${after<before?'better':after>before?'worse':'same'}, Δ ${after-before})`);
+}
+function lookup(){
+ const roll=+$('q').value;let out='Roll '+roll+' ko seat nahi mili.';
+ rooms.forEach((r,k)=>{const i=r.seat.indexOf(roll);if(i>=0)out=`Roll ${roll}: ${r.name}, row ${Math.floor(i/r.cols)+1}, bench ${i%r.cols+1}`});
+ $('qres').textContent=out;
+}
+reindex();render();
+</script></body></html>
